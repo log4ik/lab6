@@ -1,0 +1,52 @@
+[PC1 | romal@labiqa]
+hostname
+sudo -v
+sudo ip netns add r6gw
+sudo ip link add peer35 type veth peer name wan35
+sudo ip link set wan35 netns r6gw
+sudo ip addr add 198.18.35.1/30 dev peer35
+sudo ip link set peer35 up
+sudo ip -n r6gw link set lo up
+sudo ip -n r6gw addr add 198.18.35.2/30 dev wan35
+sudo ip -n r6gw link set wan35 up
+sudo ip -n r6gw route add default via 198.18.35.1
+sudo ip netns exec r6gw ip tuntap add dev lan35 mode tap user romal
+sudo ip -n r6gw addr add 10.35.6.1/24 dev lan35
+sudo ip -n r6gw link set lan35 up
+sudo ip netns exec r6gw sysctl -w net.ipv4.ip_forward=1
+sudo ip netns exec r6gw iptables -t nat -A POSTROUTING -s 10.35.6.0/24 -o wan35 -j MASQUERADE
+sudo ip -n r6gw -br -4 addr
+sudo ip netns exec r6gw runuser -u romal -- qemu-system-x86_64 -name Client35 -accel tcg -cpu max -m 384 -kernel pc2/vmlinuz -initrd pc2/initrd.gz -append 'console=ttyS0 rdinit=/init net.ifnames=0 quiet nowatchdog' -netdev tap,id=edge,ifname=lan35,script=no,downscript=no -device virtio-net-pci,netdev=edge,mac=52:54:00:35:11:06 -display none -monitor none -serial unix:/home/romal/lr6/pc2/console,server=on,wait=off -serial file:/home/romal/lr6/pc2/history.serial -daemonize
+sudo ip netns exec r6gw dhcpd -4 -user dhcpd -group dhcpd -cf /etc/dhcp/roman-lr6.conf -lf /var/lib/dhcp/dhcpd.leases.roman6 -pf /run/dhcp-server/dhcpd.pid lan35
+printf '%s\n' '<!doctype html><html lang=en><title>Link status</title><h1>PC1 Ethernet gateway</h1><p>Local segment: 10.35.6.0/24</p></html>' > web/index.html
+dd if=/dev/urandom of=ftp/sample.bin bs=1024 count=4 status=none
+wc -c ftp/sample.bin
+sha256sum ftp/sample.bin
+sudo ip netns exec r6gw python3 -m http.server 80 --bind 10.35.6.1 --directory web >http.log 2>&1 &
+sudo ip netns exec r6gw python3 -m pyftpdlib -i 10.35.6.1 -p 21 -d ftp >ftp.log 2>&1 &
+sudo ip netns exec r6gw dumpcap -q -i lan35 -f 'arp or icmp or udp port 67 or udp port 68 or tcp net 10.35.6.0/24' -i wan35 -f 'icmp and host 198.18.35.1' -w - >captures/trace.pcapng 2>capture.log &
+sudo ip netns exec r6gw dumpcap -q -i lan35 -w - 2>monitor.log | wireshark -k -i - >wireshark.log 2>&1 &
+sudo ip netns exec r6gw dumpcap -q -i lan35 -f 'arp or icmp or udp port 67 or udp port 68 or (tcp and net 10.35.6.0/24)' -i wan35 -f 'icmp and host 198.18.35.1' -w - >captures/trace.pcapng 2>capture.log &
+sudo ip netns exec r6gw ping -c 3 -i 0.4 10.35.6.80
+sudo ip -n r6gw neigh show dev lan35
+sudo kill -INT 7587 7491
+tshark -nr captures/trace.pcapng -Y 'dhcp || http'
+tshark -nr captures/trace.pcapng -Y 'icmp.type == 8 && ip.dst == 198.18.35.1' -T fields -e frame.interface_name -e ip.src -e ip.ttl -e icmp.seq
+tshark -nr captures/trace.pcapng -Y ftp-data -T fields -e tcp.payload | xxd -r -p | sha256sum
+sha256sum ftp/sample.bin
+history -w
+
+[PC2 | client35]
+hostname
+dhclient -4 -1 -v eth0
+ip -4 addr show eth0
+route -n
+ping -c 2 -s 96 198.18.35.1
+lynx -dump -nolist http://10.35.6.1/
+ftpget 10.35.6.1 received.bin sample.bin
+wc -c received.bin
+sha256sum received.bin
+ls -l received.bin
+sha256sum received.bin
+history -w
+history -w /dev/ttyS1
